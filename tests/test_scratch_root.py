@@ -52,6 +52,28 @@ class TestResolutionLadder:
 
         assert scratch.scratch_root() == tmp_path / "big-volume"
 
+    @pytest.mark.parametrize("mounted", [True, False])
+    def test_given_a_file_naming_a_mount_when_the_root_resolves_then_only_a_mounted_one_is_used(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
+    ) -> None:
+        monkeypatch.delenv(scratch.ENV_ROOT, raising=False)
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "plat"))
+        mount = tmp_path / "data"
+        monkeypatch.setattr(os.path, "ismount", lambda path: mounted)
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / scratch.CONFIG_FILENAME).write_text(
+            f"{mount / 'tmp'}\n{mount}\n", encoding="utf-8"
+        )
+        monkeypatch.setenv(scratch.ENV_CONFIG_DIR, str(config_dir))
+
+        if mounted:
+            assert scratch.scratch_root() == mount / "tmp"
+        else:
+            with pytest.warns(UserWarning, match="is not mounted"):
+                assert scratch.scratch_root() == tmp_path / "plat"
+            assert not mount.exists()
+
     def test_given_both_a_file_and_the_environment_when_the_root_resolves_then_the_environment_wins(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

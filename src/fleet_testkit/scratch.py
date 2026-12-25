@@ -37,10 +37,10 @@ ENV_ROOT = "FLEET_TESTKIT_SCRATCH_ROOT"
 #: developer's real configuration. Mirrors :func:`fleet_testkit.ledger.state_dir`.
 ENV_CONFIG_DIR = "FLEET_TESTKIT_CONFIG_DIR"
 
-#: A one-line plain-text file holding an absolute path. Deliberately NOT TOML: the
-#: standalone collector scripts a consumer ships must run under a system interpreter that
-#: predates ``tomllib``, and a knob only half the readers can parse is worse than a knob
-#: expressed in a format all of them can.
+#: A plain-text file: an absolute path, then optionally the mount point that must be mounted.
+#: Deliberately NOT TOML: the standalone collector scripts a consumer ships must run under a
+#: system interpreter that predates ``tomllib``, and a knob only half the readers can parse
+#: is worse than a knob expressed in a format all of them can.
 CONFIG_FILENAME = "scratch-root"
 
 
@@ -55,15 +55,23 @@ def config_path() -> Path:
 
 
 def _configured_value() -> str | None:
-    """The raw configured path, environment first, then the file. ``None`` if unset."""
+    """The raw configured path, environment first, then the file. ``None`` if unset.
+
+    A file naming a mount point that is not mounted counts as unset, so an absent data disk
+    never has its scratch created on the volume underneath the mount point.
+    """
     env = os.environ.get(ENV_ROOT, "").strip()
     if env:
         return env
     try:
-        first_line = config_path().read_text(encoding="utf-8").strip()
+        content = config_path().read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    return first_line.splitlines()[0].strip() if first_line else None
+    lines = [line.strip() for line in content.splitlines()]
+    if len(lines) > 1 and lines[1] and not os.path.ismount(lines[1]):
+        _warn(f"{lines[1]} is not mounted")
+        return None
+    return lines[0] if lines else None
 
 
 def configured_root() -> Path | None:
