@@ -1,6 +1,6 @@
 [project]
 name = "fleet-testkit"
-version = "0.6.0"
+version = "0.7.0"
 description = "A pytest plugin that makes a test unable to leak a process it started"
 readme = "README.md"
 license = "Apache-2.0"

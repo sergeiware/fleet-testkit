@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
+### Added
+
+- The `scratch-root` file takes an optional second line that names a mount point. While
+  nothing is mounted there, the file counts as unset and one warning says so, so a missing
+  data disk never has scratch created on the volume below its mount point. A file with one
+  line works as before, and 0.6.0 reads the first line of a file that has two.
+
+### Changed
+
+- The build no longer caps the `uv_build` version.
+- The 500-file collection benchmark skips on a host whose lint-off runs differ by more than
+  25 percent.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
