@@ -266,6 +266,21 @@ def test_given_cases_out_when_collected_then_baseline_seeded_from_it_passes_the_
     assert _collect(tree).ret == 0
 
 
+NOISE_SPREAD_LIMIT = 1.25
+
+
+def _spread(samples):
+    return max(samples) / min(samples)
+
+
+def test_given_steady_samples_when_spread_measured_then_under_limit():
+    assert _spread([1.0, 1.05, 1.1]) < NOISE_SPREAD_LIMIT
+
+
+def test_given_jittery_samples_when_spread_measured_then_over_limit():
+    assert _spread([1.0, 1.4, 1.1]) > NOISE_SPREAD_LIMIT
+
+
 @pytest.mark.slow(
     reason="wall-clock benchmark of the lint overhead budget; timing asserts stay out of the PR lane"
 )
@@ -291,6 +306,10 @@ def test_given_500_file_tree_when_collected_warm_then_lint_adds_at_most_ten_perc
             started = time.perf_counter()
             assert _collect(tree, *args).ret == 0
             arm.append(time.perf_counter() - started)
+    if _spread(disabled) > NOISE_SPREAD_LIMIT:
+        pytest.skip(
+            f"host too noisy for a timing budget: lint-off spread {_spread(disabled):.2f}"
+        )
     ratio = statistics.median(warm) / statistics.median(disabled)
     print(
         f"500-file collection: lint-off median {statistics.median(disabled):.3f}s, warm median {statistics.median(warm):.3f}s, ratio {ratio:.3f}"

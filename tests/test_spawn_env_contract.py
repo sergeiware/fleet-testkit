@@ -51,7 +51,7 @@ def test_given_a_variable_set_in_the_test_body_when_a_managed_child_echoes_it_th
     """
     monkeypatch.setenv("AIH_FNG9K_MARKER", "set-at-runtime")
 
-    result = managed_run(
+    result = managed_run(  # fleet-testkit: allow -- tests child-process env inheritance across spawn boundary
         [
             sys.executable,
             "-c",
@@ -83,7 +83,7 @@ def test_given_a_managed_child_then_it_sees_the_parents_socket_and_run_id(manage
     parent_socket = os.environ[ENV_SOCKET]
     parent_run_id = os.environ[ENV_RUN_ID]
 
-    result = managed_run(
+    result = managed_run(  # fleet-testkit: allow -- tests child-process env inheritance across spawn boundary
         [
             sys.executable,
             "-c",
@@ -131,7 +131,7 @@ def test_given_an_explicit_env_then_the_child_sees_exactly_that_mapping(managed_
     '__CF_USER_TEXT_ENCODING']`` for a CPython child, while ``/usr/bin/env`` given the
     identical mapping printed only ``PATH`` and ``ONLY``.
     """
-    result = managed_run(
+    result = managed_run(  # fleet-testkit: allow -- tests child-process env inheritance across spawn boundary
         [
             sys.executable,
             "-c",
@@ -165,7 +165,7 @@ def test_given_a_large_requester_environment_then_the_child_sees_it_whole(
     """
     monkeypatch.setenv("AIH_FNG9K_BIG", "x" * 70000)
 
-    result = managed_run(
+    result = managed_run(  # fleet-testkit: allow -- tests child-process env inheritance across spawn boundary
         [
             sys.executable,
             "-c",
