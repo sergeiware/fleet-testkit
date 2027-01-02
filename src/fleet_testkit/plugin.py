@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import platform
+import time
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from . import (
     ledger,
     policy,
     report_redaction,
+    runtime_budget,
     scratch,
     settings,
     supervisor,
@@ -34,6 +36,7 @@ from . import (
 from .client import ENV_RUN_ID, ENV_SOCKET
 
 pytest_plugins = [
+    "fleet_testkit.capture_guard",
     "fleet_testkit.collection_lint",
     "fleet_testkit.checkouts",
     "fleet_testkit.fixtures",
@@ -501,6 +504,7 @@ def pytest_sessionstart(session):
     module starts the supervisor in its own, and pytest fixes no order between the two
     plugins' configure hooks. Every configure has run by the time this fires.
     """
+    session.config._fleet_testkit_session_start = time.monotonic()
     if _PLUGIN is None or _PLUGIN.is_worker or not _PLUGIN.run_id:
         return
     owner = temproot._owner_record(session.config.rootpath.name)
@@ -577,6 +581,42 @@ def _announce_red(config, message: str) -> None:
         print(f"FLEET-TESTKIT: {message}")
 
 
+def _write_runtime_budget_summary(terminalreporter) -> None:
+    config = getattr(terminalreporter, "config", None)
+    if config is None:
+        return
+    try:
+        cfg = settings.for_config(config)
+    except settings.SettingsError:
+        return
+    budget = runtime_budget.parse_runtime_budget(cfg.runtime_budget)
+    if not budget.active:
+        return
+    durations = runtime_budget.collect_test_durations(terminalreporter.stats)
+    if not durations:
+        return
+    monotonic_start = getattr(config, "_fleet_testkit_session_start", None)
+    session_start = getattr(terminalreporter, "_session_start", None)
+    legacy_start = getattr(terminalreporter, "_sessionstarttime", None)
+    if monotonic_start is not None:
+        shard_seconds = max(0.0, time.monotonic() - float(monotonic_start))
+    elif session_start is not None and hasattr(session_start, "elapsed"):
+        shard_seconds = max(0.0, float(session_start.elapsed().seconds))
+    elif legacy_start is not None:
+        shard_seconds = max(0.0, time.time() - float(legacy_start))
+    else:
+        shard_seconds = sum(secs for _, secs in durations)
+    report = runtime_budget.evaluate_budget(durations, shard_seconds, budget)
+    over = report.shard_over_budget or bool(report.over_test_budget)
+    terminalreporter.section(
+        "fleet-testkit: runtime budget",
+        yellow=over,
+        cyan=not over,
+    )
+    for line in runtime_budget.format_report(report, budget):
+        terminalreporter.write_line(line)
+
+
 def pytest_terminal_summary(terminalreporter):
     """Report spawn-policy violations where they can actually be seen.
 
@@ -585,6 +625,7 @@ def pytest_terminal_summary(terminalreporter):
     needs telling. The summary section is outside capture, so a migrating repo
     sees its remaining raw-spawn call sites on every run.
     """
+    _write_runtime_budget_summary(terminalreporter)
     violations = policy.POLICY.violations
     if not violations:
         return

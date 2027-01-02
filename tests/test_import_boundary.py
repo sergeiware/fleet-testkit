@@ -53,10 +53,12 @@ def report():
     with os.fdopen(read_fd) as ready:
         ready.readline()
     tops = {name.partition(".")[0] for name in list(sys.modules)}
+    main_mod = sys.modules.get("__main__")
     outside = sorted(
         top for top in tops
         if top not in allowed
         and top != "__main__"
+        and sys.modules.get(top) is not main_mod
         and not top.startswith("_sysconfigdata_")
     )
     print(json.dumps({"outside": outside, "loaded": sorted(tops)}), flush=True)

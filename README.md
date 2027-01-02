@@ -45,6 +45,31 @@ Run `pytest`. The supervisor, a separate process, is the payload's real parent, 
 that forgets the `reap()` still leaks nothing: teardown reaps the group and fails the test.
 `examples/basic-project/` is a complete project that does this.
 
+## Compare generated output with its source
+
+Read expected values from the source or configuration independently of the
+generator. Parse the generated artifact separately, then compare the two. Keep
+independent privacy, safety, formatting, and explicit stable-contract checks;
+they must still catch a dangerous or invalid source edit.
+
+```python
+from fleet_testkit.source_output import compare_sequences
+
+expected = read_project_names_from_config()
+actual = extract_project_names_from_document()
+difference = compare_sequences(expected, actual, key=str.strip, require_unique=True)
+assert difference.matches, difference
+```
+
+The result reports missing and extra values with counts, duplicates
+when uniqueness is required, and reordered values when the multisets match.
+Set `ordered=False` only when order is immaterial. The projection must return
+hashable values; normalize only differences the output contract permits. Two
+empty sequences match, so assert non-emptiness separately where it is required.
+Change the source in a test and verify the artifact changes without changing
+the expected literals. The helper cannot verify source independence or the
+correctness of either parser.
+
 
 ## Why
 
@@ -65,7 +90,7 @@ grandchildren running.
 | `supervisor` | is the payload's real parent; learns of owner death from a closed socket | **yes** |
 | `plugin` teardown + sweeper | every ordinary path; attribution and the loud failure | no |
 | `policy` audit hook | stops an unowned process being created at all | n/a |
-| `lint` (rules TK000 to TK018) | rejects the raw call and the other measured test smells at authoring time, at collection and at every stage that calls the CLI | n/a |
+| `lint` (rules TK000 to TK023) | rejects the raw call and the other measured test smells at authoring time, at collection and at every stage that calls the CLI | n/a |
 
 The supervisor runs in its own session, outside every pytest failure domain. The
 lease is an open Unix socket, not a heartbeat: when the controller or a worker is
@@ -200,6 +225,11 @@ doc_consumers_file = "doc-consumers.toml"        # default none: no [[doc_consum
 [tool.fleet-testkit.hooks]
 supervisor_protect = "my_package.scope:protect"
 supervisor_protect_when_env = "MY_BATCH_VARIABLE"
+
+[tool.fleet-testkit.runtime_budget]
+per_test_seconds = 10.0     # optional: flag any test whose setup+call+teardown exceeds this
+per_shard_seconds = 300.0   # optional: flag when wall-clock shard duration exceeds this
+report_top_n = 10           # optional: list the N slowest tests in the terminal summary
 ```
 
 The table is found from pytest's rootdir by walking up to the repository top: the first
@@ -281,6 +311,11 @@ disagree.
 | TK016 | per-file `REPO_ROOT = Path(__file__)...`, `sys.path.insert`, `spec_from_file_location` | a shared `repo_root` fixture and script loader |
 | TK017 | a test that calls only builtins, takes no fixture and asserts literals | a subject, or deletion |
 | TK018 | an elapsed wall-clock assertion, or a literal timeout below `min_literal_timeout_s` | a deadline-bounded poll with the configured deadline |
+| TK019 | a tautological assertion that always passes regardless of behavior | assert on observable output or state produced by the subject |
+| TK020 | a test asserting only on mock call history with no behavioral check | assert on return value, state change, or error raised by the subject |
+| TK021 | six or more patches in one test function | test through a real seam or boundary fixture |
+| TK022 | a test asserting only with `hasattr`, `callable`, or `isinstance` | invoke the subject and assert on its behavior, or delete the test |
+| TK023 | a test asserting only on what its own mock returns | pass the mock into the subject and assert on what the subject returns |
 
 A reviewed line carries `# fleet-testkit: allow <reason>`. Settings live in the repo's
 `pyproject.toml`:

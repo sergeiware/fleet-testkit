@@ -45,7 +45,7 @@ from . import astgate
 from . import baseline as baseline_mod
 from . import settings as settings_mod
 
-RULESET_VERSION = 1
+RULESET_VERSION = 2
 LINTER_VERSION = f"{_distribution_version('fleet-testkit')}+rules{RULESET_VERSION}"
 
 ALLOW_MARKER = re.compile(r"#\s*fleet-testkit:\s*allow\b(?P<rest>.*)$")
@@ -175,6 +175,31 @@ RULES: dict[str, Rule] = {
             "TK018",
             "test asserts on elapsed wall-clock time or passes a tight literal timeout",
             "poll with a deadline-bounded helper and a deadline of at least 5 s",
+        ),
+        Rule(
+            "TK019",
+            "tautological assertion that always passes regardless of behavior",
+            "assert on the observable output or state produced by the subject under test",
+        ),
+        Rule(
+            "TK020",
+            "test asserts only on mock call history with no behavioral check",
+            "assert on the return value, state change, or error raised by the subject under test",
+        ),
+        Rule(
+            "TK021",
+            "test patches six or more targets in one test function",
+            "test through a real seam or boundary fixture instead of mocking every collaborator",
+        ),
+        Rule(
+            "TK022",
+            "test asserts only with hasattr, callable, or isinstance",
+            "invoke the subject under test and assert on its behavior, or delete the test",
+        ),
+        Rule(
+            "TK023",
+            "test asserts only on what its own mock returns",
+            "pass the mock into the subject under test and assert on what the subject returns",
         ),
     )
 }
@@ -1736,6 +1761,9 @@ def _tk017_literal_tautology(model: FileModel) -> Iterator[Hit]:
             yield Hit("TK017", function.node, whole_function=True)
 
 
+_NUMBER_WRAPPERS = frozenset({"abs", "float", "int", "max", "min", "round", "sum"})
+
+
 @check
 def _tk018_wall_clock(model: FileModel) -> Iterator[Hit]:
     floor = model.settings.min_literal_timeout_s
@@ -1757,6 +1785,17 @@ def _tk018_wall_clock(model: FileModel) -> Iterator[Hit]:
                 yield Hit(
                     "TK018", call, detail=f"timeout {_number_text(value)} s; {detail}"
                 )
+
+    def timing_nodes(node: ast.AST) -> Iterator[ast.AST]:
+        yield node
+        if (
+            isinstance(node, ast.Call)
+            and model.resolve(node.func) not in _CLOCKS | _NUMBER_WRAPPERS
+        ):
+            return
+        for child in ast.iter_child_nodes(node):
+            yield from timing_nodes(child)
+
     for function in model.functions:
         bound = _local_bindings(function)
         clock_names = {
@@ -1779,7 +1818,7 @@ def _tk018_wall_clock(model: FileModel) -> Iterator[Hit]:
                 isinstance(sub, ast.BinOp)
                 and isinstance(sub.op, ast.Sub)
                 and clocky(sub)
-                for sub in ast.walk(value)
+                for sub in timing_nodes(value)
             )
         }
         for node in _assert_nodes(function):
@@ -1791,11 +1830,219 @@ def _tk018_wall_clock(model: FileModel) -> Iterator[Hit]:
                 )
                 or (isinstance(sub, ast.Name) and sub.id in elapsed)
                 or (isinstance(sub, ast.Call) and model.resolve(sub.func) in _CLOCKS)
-                for sub in ast.walk(node.test)
+                for sub in timing_nodes(node.test)
             ):
                 yield Hit(
                     "TK018", node, detail=f"elapsed wall-clock assertion; {detail}"
                 )
+
+
+_MOCK_ASSERT_METHODS = frozenset(
+    {
+        "assert_called",
+        "assert_called_once",
+        "assert_called_with",
+        "assert_called_once_with",
+        "assert_any_call",
+        "assert_has_calls",
+        "assert_not_called",
+    }
+)
+_INTROSPECTION_BUILTINS = frozenset({"hasattr", "callable", "isinstance"})
+_MOCK_FACTORIES = frozenset(
+    {
+        "unittest.mock.Mock",
+        "unittest.mock.MagicMock",
+        "unittest.mock.AsyncMock",
+        "mock.Mock",
+        "mock.MagicMock",
+        "mock.AsyncMock",
+    }
+)
+_PYTEST_CHECK_CALLS = frozenset({"pytest.raises", "pytest.warns", "pytest.fail"})
+_EXCESSIVE_PATCH_THRESHOLD = 6
+
+
+def _is_tautological_expr(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant) and bool(expr.value) is True:
+        return True
+    if (
+        isinstance(expr, ast.UnaryOp)
+        and isinstance(expr.op, ast.Not)
+        and isinstance(expr.operand, ast.Constant)
+        and not expr.operand.value
+    ):
+        return True
+    if isinstance(expr, ast.Compare):
+        if (
+            len(expr.ops) == 1
+            and isinstance(expr.ops[0], (ast.Eq, ast.Is))
+            and not any(isinstance(sub, ast.Call) for sub in ast.walk(expr.left))
+            and ast.dump(expr.left) == ast.dump(expr.comparators[0])
+        ):
+            return True
+        if isinstance(expr.left, ast.Constant) and all(
+            isinstance(comp, ast.Constant) for comp in expr.comparators
+        ):
+            return True
+    return False
+
+
+def _function_calls(function: Function) -> list[ast.Call]:
+    return [node for node in ast.walk(function.node) if isinstance(node, ast.Call)]
+
+
+def _has_pytest_check(model: FileModel, function: Function) -> bool:
+    return any(
+        model.resolve(call.func) in _PYTEST_CHECK_CALLS
+        for call in _function_calls(function)
+    )
+
+
+def _is_patch_call(model: FileModel, call: ast.Call) -> bool:
+    resolved = model.resolve(call.func)
+    if resolved in {
+        "unittest.mock.patch",
+        "unittest.mock.patch.object",
+        "mock.patch",
+        "mock.patch.object",
+    }:
+        return True
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "setattr"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "monkeypatch"
+    )
+
+
+@check
+def _tk019_tautological_assert(model: FileModel) -> Iterator[Hit]:
+    for function in model.functions:
+        if not function.is_test:
+            continue
+        for node in _assert_nodes(function):
+            if _is_tautological_expr(node.test):
+                yield Hit("TK019", node)
+
+
+@check
+def _tk020_mock_only_assert(model: FileModel) -> Iterator[Hit]:
+    for function in model.functions:
+        if not function.is_test:
+            continue
+        if _assert_nodes(function) or _has_pytest_check(model, function):
+            continue
+        has_mock_assert = any(
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr in _MOCK_ASSERT_METHODS
+            for call in _function_calls(function)
+        )
+        if has_mock_assert:
+            yield Hit("TK020", function.node, whole_function=True)
+
+
+@check
+def _tk021_excessive_mocking(model: FileModel) -> Iterator[Hit]:
+    for function in model.functions:
+        if not function.is_test:
+            continue
+        patch_count = sum(
+            1 for call in _function_calls(function) if _is_patch_call(model, call)
+        )
+        if patch_count >= _EXCESSIVE_PATCH_THRESHOLD:
+            yield Hit(
+                "TK021",
+                function.node,
+                whole_function=True,
+                detail=f"{patch_count} patch/setattr calls in one test",
+            )
+
+
+@check
+def _tk022_trivial_introspection(model: FileModel) -> Iterator[Hit]:
+    for function in model.functions:
+        if not function.is_test:
+            continue
+        asserts = _assert_nodes(function)
+        if not asserts or _has_pytest_check(model, function):
+            continue
+        if all(
+            isinstance(node.test, ast.Call)
+            and isinstance(node.test.func, ast.Name)
+            and node.test.func.id in _INTROSPECTION_BUILTINS
+            for node in asserts
+        ):
+            yield Hit("TK022", function.node, whole_function=True)
+
+
+def _root_name(expr: ast.expr) -> str | None:
+    while isinstance(expr, (ast.Attribute, ast.Call, ast.Await, ast.Subscript)):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _local_mocks(model: FileModel, function: Function) -> set[str]:
+    return {
+        name
+        for name, value in _local_bindings(function).items()
+        if isinstance(value, ast.Call) and model.resolve(value.func) in _MOCK_FACTORIES
+    }
+
+
+def _reads_own_mock(function: Function, mocks: set[str], expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Name):
+        expr = _local_bindings(function).get(expr.id, expr)
+    if isinstance(expr, ast.Await):
+        expr = expr.value
+    return isinstance(expr, ast.Call) and _root_name(expr.func) in mocks
+
+
+@check
+def _tk023_echoed_mock_return(model: FileModel) -> Iterator[Hit]:
+    for function in model.functions:
+        if not function.is_test or _has_pytest_check(model, function):
+            continue
+        asserts = _assert_nodes(function)
+        mocks = _local_mocks(model, function) if asserts else set()
+        if mocks and all(
+            isinstance(node.test, ast.Compare)
+            and any(
+                _reads_own_mock(function, mocks, side)
+                for side in (node.test.left, *node.test.comparators)
+            )
+            for node in asserts
+        ):
+            yield Hit("TK023", function.node, whole_function=True)
+
+
+@dataclass(frozen=True)
+class TestFunctionMetrics:
+    name: str
+    assert_count: int
+    has_pytest_check: bool
+    patch_count: int
+
+
+def summarize_test_functions(
+    source: str, relpath: str, settings: Settings
+) -> list[TestFunctionMetrics]:
+    try:
+        model = FileModel.build(settings.root / relpath, relpath, source, settings)
+    except SyntaxError:
+        return []
+    return [
+        TestFunctionMetrics(
+            name=function.node.name,
+            assert_count=len(_assert_nodes(function)),
+            has_pytest_check=_has_pytest_check(model, function),
+            patch_count=sum(
+                1 for call in _function_calls(function) if _is_patch_call(model, call)
+            ),
+        )
+        for function in model.functions
+        if function.is_test
+    ]
 
 
 def _allow_comments(source: str) -> dict[int, str]:

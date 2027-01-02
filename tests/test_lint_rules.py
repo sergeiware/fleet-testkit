@@ -384,6 +384,104 @@ CASES = [
             assert proc.ok
         """,
     ),
+    (
+        "TK019",
+        """
+        from app import compute
+
+        def test_always_true():
+            value = compute()
+            assert value == value  # <-
+        """,
+        """
+        from app import compute
+
+        def test_real_value():
+            assert compute() == 42
+        """,
+    ),
+    (
+        "TK020",
+        """
+        from unittest.mock import MagicMock
+
+        from app import dispatch
+
+        def test_only_checks_mock():  # <-
+            sink = MagicMock()
+            dispatch(sink)
+            sink.send.assert_called_once()
+        """,
+        """
+        from app import dispatch
+
+        def test_returns_sent_count():
+            sent = []
+            count = dispatch(sent.append)
+            assert count == 1
+            assert sent == ["ok"]
+        """,
+    ),
+    (
+        "TK021",
+        """
+        import app
+
+        def test_mocks_everything(monkeypatch):  # <-
+            monkeypatch.setattr(app, "a", 1)
+            monkeypatch.setattr(app, "b", 2)
+            monkeypatch.setattr(app, "c", 3)
+            monkeypatch.setattr(app, "d", 4)
+            monkeypatch.setattr(app, "e", 5)
+            monkeypatch.setattr(app, "f", 6)
+            assert app.run() == 21
+        """,
+        """
+        import app
+
+        def test_uses_one_seam(monkeypatch):
+            monkeypatch.setattr(app, "clock", lambda: 100)
+            assert app.run() == 100
+        """,
+    ),
+    (
+        "TK022",
+        """
+        import app
+
+        def test_only_checks_callable():  # <-
+            assert callable(app.run)
+            assert hasattr(app, "run")
+        """,
+        """
+        import app
+
+        def test_runs_and_checks_result():
+            assert app.run() == "done"
+        """,
+    ),
+    (
+        "TK023",
+        """
+        from unittest.mock import MagicMock
+
+        def test_reads_back_its_own_mock():  # <-
+            client = MagicMock()
+            client.fetch.return_value = 7
+            result = client.fetch()
+            assert result == 7
+        """,
+        """
+        from unittest.mock import MagicMock
+
+        from app import total
+
+        def test_total_of_fetched_values():
+            client = MagicMock()
+            client.fetch.return_value = [3, 4]
+            assert total(client) == 7
+        """,
+    ),
 ]
 
 
@@ -506,6 +604,51 @@ def test_given_raised_floor_in_pyproject_when_timeout_meets_it_then_tk018_is_sil
     """
     _lint(repo, source)
     assert " TK018 " not in capsys.readouterr().err
+
+
+def test_given_timestamp_arguments_when_store_outcomes_are_asserted_then_tk018_is_silent(
+    repo, capsys
+):
+    source = """
+    import time
+    from app import store, Record
+
+    def test_records():
+        paused_at = time.time()
+        assert store.insert(Record(paused_at - 1)).ok
+        record = Record(time.time() - 30)
+        assert store.insert(record).ok
+    """
+    _lint(repo, source)
+    assert " TK018 " not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("wrapper", ("abs", "round", "float"))
+def test_given_a_wrapped_elapsed_time_when_it_is_asserted_then_tk018_reports_it(
+    repo, capsys, wrapper
+):
+    source = f"""
+    import time
+
+    def test_speed():
+        started = time.monotonic()
+        assert {wrapper}(time.monotonic() - started) < 1
+    """
+    _lint(repo, source)
+    assert " TK018 " in capsys.readouterr().err
+
+
+def test_given_determinism_call_comparison_when_linted_then_tk019_is_silent(
+    repo, capsys
+):
+    source = """
+    from app import render
+
+    def test_deterministic():
+        assert render("x") == render("x")
+    """
+    _lint(repo, source)
+    assert " TK019 " not in capsys.readouterr().err
 
 
 def test_given_case_cap_raised_in_pyproject_when_product_is_under_it_then_tk013_is_silent(
