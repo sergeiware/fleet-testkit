@@ -498,13 +498,13 @@ def _announce(config, message: str) -> None:
 
 
 def pytest_sessionstart(session):
-    session.config._fleet_testkit_session_start = time.monotonic()
     """Join this run's scratch root to its supervisor ledger.
 
     Session start, not configure: temproot publishes the root in ITS configure and this
     module starts the supervisor in its own, and pytest fixes no order between the two
     plugins' configure hooks. Every configure has run by the time this fires.
     """
+    session.config._fleet_testkit_session_start = time.monotonic()
     if _PLUGIN is None or _PLUGIN.is_worker or not _PLUGIN.run_id:
         return
     owner = temproot._owner_record(session.config.rootpath.name)

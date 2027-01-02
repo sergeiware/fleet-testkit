@@ -138,3 +138,38 @@ def test_later_still_runs():
     )
     assert "1 passed" in result.output, result.output
     assert "1 failed" in result.output, result.output
+
+
+def test_given_both_saved_and_backup_capture_fds_closed_when_test_ends_then_later_tests_still_pass(
+    nested,
+):
+    marker = nested.root / "later_passed.txt"
+    nested.write(
+        "test_unrestorable.py",
+        f"""
+import os
+from pathlib import Path
+from fleet_testkit import capture_guard
+
+
+def test_destroys_saved_and_backup_fd(request):
+    manager = request.config.pluginmanager.getplugin("capturemanager")
+    os.close(manager._global_capturing.out.targetfd_save)
+    backup = capture_guard._BACKUP_FDS.get("out")
+    if backup is not None:
+        os.close(backup[0])
+
+
+def test_later_still_runs_and_passes():
+    Path({str(marker)!r}).write_text("ok", encoding="utf-8")
+    assert 2 + 2 == 4
+""",
+    )
+
+    result = nested.run("-rfE")
+
+    # Even though original stdout pipe was destroyed, pytest finishes cleanly without
+    # AssertionError cascades and runs the later test to completion.
+    assert result.returncode == 1
+    assert marker.read_text(encoding="utf-8") == "ok"
+    assert "AssertionError" not in result.output

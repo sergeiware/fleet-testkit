@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 import pytest
+from _pytest.capture import MultiCapture
 
 try:
     import fcntl
@@ -68,8 +69,9 @@ def _ensure_backups(manager: Any) -> None:
         if existing is not None and _identity(existing[0]) == save_id:
             continue
         if existing is not None:
-            with contextlib.suppress(OSError):
-                os.close(existing[0])
+            if _identity(existing[0]) == existing[1]:
+                with contextlib.suppress(OSError):
+                    os.close(existing[0])
             _BACKUP_FDS.pop(name, None)
         copied = _dup_high(stream.targetfd_save)
         if copied is not None:
@@ -77,10 +79,26 @@ def _ensure_backups(manager: Any) -> None:
 
 
 def _close_backups() -> None:
-    for fd, _ in list(_BACKUP_FDS.values()):
-        with contextlib.suppress(OSError):
-            os.close(fd)
+    for fd, expected_id in list(_BACKUP_FDS.values()):
+        if _identity(fd) == expected_id:
+            with contextlib.suppress(OSError):
+                os.close(fd)
     _BACKUP_FDS.clear()
+
+
+def _ensure_std_fds_open() -> None:
+    """Plug any closed standard descriptor (0/1/2) with os.devnull so later opens do not steal it."""
+    for fd, flags in ((0, os.O_RDONLY), (1, os.O_WRONLY), (2, os.O_WRONLY)):
+        if _identity(fd) is not None:
+            continue
+        with contextlib.suppress(OSError):
+            devnull = os.open(os.devnull, flags)
+            try:
+                if devnull != fd:
+                    os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
 
 
 def _teardown_stream(
@@ -128,6 +146,11 @@ def _rebuild(manager: Any, before: dict[str, tuple]) -> bool:
             outputs_restored = False
     manager._global_capturing = None
     if not outputs_restored:
+        _ensure_std_fds_open()
+        noop = MultiCapture(in_=None, out=None, err=None)
+        noop.start_capturing()
+        noop.suspend_capturing(in_=False)
+        manager._global_capturing = noop
         return False
     manager.start_global_capturing()
     manager.suspend_global_capture(in_=False)
