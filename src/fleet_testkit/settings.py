@@ -29,6 +29,7 @@ _TOP_KEYS = {
     "worktree_sweeper_argv": list,
     "lint": dict,
     "hooks": dict,
+    "runtime_budget": dict,
 }
 _LINT_KEYS = {
     "case_cap": (int,),
@@ -37,6 +38,11 @@ _LINT_KEYS = {
     "doc_consumers_file": (str,),
 }
 _HOOK_KEYS = {"supervisor_protect": (str,), "supervisor_protect_when_env": (str,)}
+_RUNTIME_BUDGET_KEYS = {
+    "per_test_seconds": (int, float),
+    "per_shard_seconds": (int, float),
+    "report_top_n": (int,),
+}
 _CONFIG_ATTR = "_fleet_testkit_settings"
 
 
@@ -55,6 +61,7 @@ class Settings:
     supervisor_protect: str | None = None
     supervisor_protect_when_env: str | None = None
     lint: Mapping[str, object] = field(default_factory=dict)
+    runtime_budget: Mapping[str, object] = field(default_factory=dict)
 
     @property
     def baseline_path(self) -> Path:
@@ -139,6 +146,19 @@ def load(root: Path | str) -> Settings:
     _check(lint, _LINT_KEYS, f"tool.{TABLE}.lint")
     hooks = table.get("hooks", {})
     _check(hooks, _HOOK_KEYS, f"tool.{TABLE}.hooks")
+    runtime_budget = table.get("runtime_budget", {})
+    _check(runtime_budget, _RUNTIME_BUDGET_KEYS, f"tool.{TABLE}.runtime_budget")
+    for key in ("per_test_seconds", "per_shard_seconds"):
+        if key in runtime_budget and float(runtime_budget[key]) <= 0:
+            raise SettingsError(
+                f"[tool.{TABLE}.runtime_budget] key {key!r} must be positive, "
+                f"not {runtime_budget[key]!r}"
+            )
+    if "report_top_n" in runtime_budget and int(runtime_budget["report_top_n"]) < 0:
+        raise SettingsError(
+            f"[tool.{TABLE}.runtime_budget] key 'report_top_n' must be >= 0, "
+            f"not {runtime_budget['report_top_n']!r}"
+        )
     protect = hooks.get("supervisor_protect")
     when = hooks.get("supervisor_protect_when_env")
     if protect is not None:
@@ -185,6 +205,7 @@ def load(root: Path | str) -> Settings:
         supervisor_protect=protect,
         supervisor_protect_when_env=when,
         lint=dict(lint),
+        runtime_budget=dict(runtime_budget),
     )
 
 

@@ -55,6 +55,7 @@ from .pipe_transport import PipeListener
 
 DEFAULT_GRACE = 5.0
 TICK = 0.1
+WAIT_POLL = 0.02
 #: ``prctl(2)`` option making this process the reaper for every orphaned descendant
 #: (Linux >= 3.4). Numeric because ``ctypes`` has no header to read it from.
 PR_SET_CHILD_SUBREAPER = 36
@@ -179,6 +180,7 @@ class Supervisor:
         self.spawn_intents = 0
         self.spawns = 0
         self.leases: dict[str, Lease] = {}
+        self.waits: dict[str, tuple[Managed, float | None]] = {}
         self.managed: dict[str, Managed] = {}
         self.forced_reaps: list[dict] = []
         self.selector = selectors.DefaultSelector()
@@ -353,11 +355,31 @@ class Supervisor:
             pass
 
     def serve_forever(self) -> None:
+        """Serve every lease in turn; an open ``wait`` holds up nobody but its own lease."""
+        next_tick = time.monotonic()
         while self.running:
-            for key, _mask in self.selector.select(timeout=TICK):
+            timeout = WAIT_POLL if self.waits else TICK
+            for key, _mask in self.selector.select(timeout=timeout):
                 key.data(key.fileobj)
-            self._tick()
+            self._answer_waits()
+            if time.monotonic() >= next_tick:
+                next_tick = time.monotonic() + TICK
+                self._tick()
         self._shutdown()
+
+    def _answer_waits(self) -> None:
+        """Reply to each lease whose awaited process ended or whose timeout passed."""
+        for lease_id, (managed, deadline) in list(self.waits.items()):
+            code = managed.proc.poll()
+            timed_out = deadline is not None and time.monotonic() >= deadline
+            if code is None and not timed_out:
+                continue
+            self.waits.pop(lease_id, None)
+            lease = self.leases.get(lease_id)
+            if lease is None:
+                continue
+            reply = {"ok": True, "returncode": code}
+            self._reply(lease, reply | ({"timeout": True} if code is None else {}))
 
     def _tick(self) -> None:
         for managed in list(self.managed.values()):
@@ -483,6 +505,7 @@ class Supervisor:
             pass
         lease.conn.close()
         del self.leases[lease.lease_id]
+        self.waits.pop(lease.lease_id, None)
 
         abrupt = not lease.orderly
         owned = [m for m in self.managed.values() if m.lease_id == lease.lease_id]
@@ -660,17 +683,17 @@ class Supervisor:
         managed = self._require(message["handle_id"])
         return {"ok": True, "returncode": managed.proc.poll(), "alive": managed.alive()}
 
-    def _op_wait(self, _lease, message: dict, _fds) -> dict:
+    def _op_wait(self, lease: Lease, message: dict, _fds) -> None:
+        """Note the wait; :meth:`_answer_waits` replies, so other leases stay served.
+
+        This used to sleep here until the process ended. One supervisor serves every
+        xdist worker, so one test waiting 60 s on a process stopped every other worker's
+        next spawn, reap or teardown for as long.
+        """
         managed = self._require(message["handle_id"])
         timeout = message.get("timeout")
         deadline = None if timeout is None else time.monotonic() + float(timeout)
-        while True:
-            code = managed.proc.poll()
-            if code is not None:
-                return {"ok": True, "returncode": code}
-            if deadline is not None and time.monotonic() >= deadline:
-                return {"ok": True, "returncode": None, "timeout": True}
-            time.sleep(0.02)
+        self.waits[lease.lease_id] = (managed, deadline)
 
     def _op_signal(self, _lease, message: dict, _fds) -> dict:
         """Signal a group we launched. There is no op that signals a bare pid,
@@ -803,8 +826,12 @@ class Supervisor:
 
         Adopted zombies are collected first: a group member that already exited and
         was reparented here stays in its group until this process waits it, and
-        would otherwise make ``_reap_one`` read a clean group as a live leak.
+        would otherwise make ``_reap_one`` read a clean group as a live leak. That reads
+        the whole process table, and every test's teardown asks, so without a target the
+        answer comes first and the periodic wait collects whatever exited.
         """
+        if not targets:
+            return []
         self._wait_adopted_zombies()
         forced: list[dict] = []
         for managed in targets:
@@ -912,7 +939,7 @@ class Supervisor:
         if not self.subreaper:
             return
         me = os.getpid()
-        for pid, entry in proc_table().items():
+        for pid, entry in child_table().items():
             if entry.ppid != me or entry.state != "Z" or pid in self.direct_pids:
                 continue
             try:
@@ -1098,28 +1125,48 @@ def proc_table(procfs_root: Path = Path("/proc")) -> dict[int, ProcEntry]:
     except OSError:
         return table
     for name in entries:
-        if not name.isdigit():
-            continue
-        try:
-            raw = (procfs_root / name / "stat").read_text(
-                encoding="ascii", errors="replace"
-            )
-        except OSError:
-            continue
-        head, sep, tail = raw.rpartition(")")
-        if not sep:
-            continue
-        fields = tail.split()
-        # tail = "S ppid pgrp session ..." -> state, ppid, pgrp
-        if len(fields) < 3:
-            continue
-        try:
-            table[int(name)] = ProcEntry(
-                int(name), int(fields[1]), int(fields[2]), fields[0]
-            )
-        except ValueError:
-            continue
+        entry = _proc_entry(name, procfs_root) if name.isdigit() else None
+        if entry is not None:
+            table[entry.pid] = entry
     return table
+
+
+def _proc_entry(name: str, procfs_root: Path) -> ProcEntry | None:
+    try:
+        raw = (procfs_root / name / "stat").read_text(
+            encoding="ascii", errors="replace"
+        )
+    except OSError:
+        return None
+    head, sep, tail = raw.rpartition(")")
+    if not sep:
+        return None
+    fields = tail.split()
+    # tail = "S ppid pgrp session ..." -> state, ppid, pgrp
+    if len(fields) < 3:
+        return None
+    try:
+        return ProcEntry(int(name), int(fields[1]), int(fields[2]), fields[0])
+    except ValueError:
+        return None
+
+
+def child_table(procfs_root: Path = Path("/proc")) -> dict[int, ProcEntry]:
+    """This process's children, from the kernel's own list of them.
+
+    The supervisor asks for its dead children on every tick and several times per reap,
+    and every worker of the run waits for the answer, so the cost must not grow with the
+    number of processes on the host. A kernel without that list gets the whole table.
+    """
+    task_dir = procfs_root / "self" / "task"
+    names: list[str] = []
+    try:
+        for thread in os.listdir(task_dir):
+            names += (task_dir / thread / "children").read_text("ascii").split()
+    except OSError:
+        return proc_table(procfs_root)
+    entries = (_proc_entry(name, procfs_root) for name in names)
+    return {entry.pid: entry for entry in entries if entry is not None}
 
 
 def _descendants(roots: set[int], table: dict[int, ProcEntry]) -> set[int]:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+from multiprocessing.connection import wait as wait_readable
 import os
-import select
 import signal
 import subprocess
 import sys
@@ -126,7 +126,7 @@ def _child(tmp_path: Path, mode: str = "default"):
         text=True,
     )
     try:
-        assert select.select([proc.stdout], [], [], 10)[0], "child did not become ready"
+        assert wait_readable([proc.stdout], 10), "child did not become ready"
         ready = proc.stdout.readline().strip()
         assert ready, proc.communicate(timeout=10)[1]
         yield proc, ready

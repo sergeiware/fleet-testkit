@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,22 @@ def test_invariant_normalizes_only_the_invoking_checkout(
         assert_context_invariant(main_checkout, layout=layout)
     assert str(layout.repo) in str(exc.value)
     assert "<CHECKOUT>" in str(exc.value)
+
+
+@pytest.mark.parametrize("separate_git_dir", [False, True])
+def test_the_nested_worktree_is_never_staged_by_the_primary_checkout(
+    checkout_layout, managed_run, separate_git_dir
+):
+    repo = checkout_layout(separate_git_dir=separate_git_dir).repo
+    (repo / "kept.txt").write_text("kept", encoding="utf-8")
+    git = ["git", "-c", f"core.excludesFile={os.devnull}"]
+
+    managed_run([*git, "add", "."], cwd=repo, check=True)
+
+    staged = managed_run(
+        [*git, "diff", "--cached", "--name-only"], cwd=repo, check=True
+    )
+    assert staged.stdout.split() == ["kept.txt"]
 
 
 def test_layout_can_add_a_real_submodule_and_separate_git_dir(

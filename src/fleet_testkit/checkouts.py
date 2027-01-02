@@ -84,7 +84,11 @@ def _init(path: Path) -> None:
 
 @pytest.fixture
 def checkout_layout(tmp_path, pytestconfig):
-    """Build a fresh primary, nested linked worktree and sibling inside test scratch."""
+    """Build a fresh primary, nested linked worktree and sibling inside test scratch.
+
+    The primary excludes the nested worktree itself, so ``git add .`` there never records it
+    as a submodule on a host whose user-level ignore file does not list it.
+    """
     if not pytestconfig.getini("testkit_enabled"):
         pytest.fail(
             "Checkout setup requires testkit_enabled=true for owned Git commands",
@@ -119,6 +123,11 @@ def checkout_layout(tmp_path, pytestconfig):
             )
         else:
             _init(repo)
+        git_dir = projects / "repo.git" if separate_git_dir else repo / ".git"
+        exclude = git_dir / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as stream:
+            stream.write(f"/{PurePath(agent_dir).as_posix()}/\n")
         if submodule:
             _git(
                 repo,
