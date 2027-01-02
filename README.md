@@ -45,6 +45,31 @@ Run `pytest`. The supervisor, a separate process, is the payload's real parent, 
 that forgets the `reap()` still leaks nothing: teardown reaps the group and fails the test.
 `examples/basic-project/` is a complete project that does this.
 
+## Compare generated output with its source
+
+Read expected values from the source or configuration independently of the
+generator. Parse the generated artifact separately, then compare the two. Keep
+independent privacy, safety, formatting, and explicit stable-contract checks;
+they must still catch a dangerous or invalid source edit.
+
+```python
+from fleet_testkit.source_output import compare_sequences
+
+expected = read_project_names_from_config()
+actual = extract_project_names_from_document()
+difference = compare_sequences(expected, actual, key=str.strip, require_unique=True)
+assert difference.matches, difference
+```
+
+The result reports missing and extra values with counts, duplicates
+when uniqueness is required, and reordered values when the multisets match.
+Set `ordered=False` only when order is immaterial. The projection must return
+hashable values; normalize only differences the output contract permits. Two
+empty sequences match, so assert non-emptiness separately where it is required.
+Change the source in a test and verify the artifact changes without changing
+the expected literals. The helper cannot verify source independence or the
+correctness of either parser.
+
 
 ## Why
 

@@ -114,6 +114,21 @@ class TestAdoptionIsTheComplementOfCreation:
         assert supervisor._reap_adopted("run_lost") == []
 
 
+class TestATeardownWithNothingToReap:
+    def test_it_answers_without_reading_the_process_table(
+        self, tmp_path: Path, monkeypatch
+    ):
+        reads = []
+        monkeypatch.setattr(sv, "proc_table", lambda: reads.append("read") or {})
+        supervisor = sv.Supervisor("unit-run", tmp_path / "s.sock")
+        supervisor.subreaper = True
+
+        reply = supervisor._op_reap(None, {"nodeid": "test_a.py::test_one"}, [])
+
+        assert reply == {"ok": True, "forced": []}
+        assert reads == []
+
+
 class TestTheLedgerSaysWhetherTheArmExists:
     def test_unavailable_is_recorded_with_the_canonical_words(self, tmp_path: Path):
         supervisor = sv.Supervisor("unit-run", tmp_path / "s.sock")
@@ -158,6 +173,44 @@ class TestTheProcessTable:
         table = sv.proc_table(tmp_path)
 
         assert (table[4242].ppid, table[4242].pgid, table[4242].state) == (7, 9, "S")
+
+
+class TestTheListOfChildren:
+    def _procfs(self, root: Path) -> Path:
+        for pid, ppid in ((41, 7), (42, 7), (99, 1)):
+            (root / str(pid)).mkdir()
+            (root / str(pid) / "stat").write_text(f"{pid} (x) Z {ppid} {pid} {pid} 0\n")
+        return root
+
+    def test_only_the_children_of_every_thread_are_read(self, tmp_path: Path):
+        procfs = self._procfs(tmp_path)
+        for thread, children in (("7", "41 "), ("8", "42 43 ")):
+            (procfs / "self/task" / thread).mkdir(parents=True)
+            (procfs / "self/task" / thread / "children").write_text(children)
+
+        assert set(sv.child_table(procfs)) == {41, 42}
+
+    def test_a_kernel_without_the_list_gets_the_whole_table(self, tmp_path: Path):
+        procfs = self._procfs(tmp_path)
+        (procfs / "self/task/7").mkdir(parents=True)
+
+        assert set(sv.child_table(procfs)) == {41, 42, 99}
+
+    @pytest.mark.skipif(
+        not Path(f"/proc/self/task/{os.getpid()}/children").exists(),
+        reason="this kernel has no list of children",
+    )
+    def test_collecting_dead_children_does_not_read_the_whole_table(
+        self, tmp_path: Path, monkeypatch
+    ):
+        reads = []
+        monkeypatch.setattr(sv, "proc_table", lambda *_: reads.append("read") or {})
+        supervisor = sv.Supervisor("unit-run", tmp_path / "s.sock")
+        supervisor.subreaper = True
+
+        supervisor._wait_adopted_zombies()
+
+        assert reads == []
 
 
 ARMS_ITSELF = """

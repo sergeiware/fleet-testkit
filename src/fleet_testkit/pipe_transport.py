@@ -10,8 +10,8 @@ Normal hosts continue to use AF_UNIX and SCM_RIGHTS without these restrictions.
 from __future__ import annotations
 
 import json
+from multiprocessing.connection import wait as wait_readable
 import os
-import select
 import stat
 import uuid
 from pathlib import Path
@@ -236,7 +236,7 @@ def connect(path: Path) -> PipeConn:
             os.write(fd, (directory.name + "\n").encode())
         finally:
             os.close(fd)
-        if not select.select([read_fd], [], [], 10)[0]:
+        if not wait_readable([read_fd], 10):
             raise ProtocolError(
                 "supervisor did not accept pipe lease within 10 seconds"
             )
